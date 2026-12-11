@@ -72,9 +72,68 @@ class Stats:
     symlinks_rewritten: int = 0
     symlinks_relative_prefixed: int = 0  # 只统计含该段的相对链接；从不改动
     symlink_examples: list = field(default_factory=list)
-    # 其他（仅统计，不在 M0 重写范围）
+    # e. 范围外文本（M1 新增：路径起始 mount root 重写）
+    text_files_scanned: int = 0
+    text_files_rewritten: int = 0
+    text_occurrences_rewritten: int = 0
+    text_occurrences_kept: int = 0
+    text_kept_files: int = 0
+    text_examples: list = field(default_factory=list)
+    # 其他（仅统计，不在重写范围）
     other_text_prefixed: int = 0
     no_fit_paths: list = field(default_factory=list)
+
+
+# --- 文本类（e）判定口径：与 scripts/scan_text_prefix.py 一致 -----------------
+TEXT_DELIM = set(' \t\r\n"\'=:(,[<>`!{}*;|?/-')
+TEXT_FLAGS = (
+    "-isystem", "-L", "-I", "-Wl,-rpath=", "-Wl,-rpath,",
+    "--prefix=", "--libdir=", "--includedir=", "--sbindir=",
+    "--exec-prefix=", "--sysconfdir=", "--datarootdir=", "--with-",
+)
+# 上游源码/CI/文档资产、检测常量、deb 文档：保留不改（理由见 docs/M1-report.md §1）。
+TEXT_KEEP_SOURCE = ("/app/.github/", "/app/scripts/termux/", "/app/scripts/build/",
+                    "/app/tests/", "/app/website/", "/app/ui-tui/")
+TEXT_KEEP_DETECTOR = ("/app/hermes_cli/tui_dist/entry.js",)
+TEXT_KEEP_DOC = ("/share/doc/",)
+
+
+def _text_keep_reason(rel: str) -> str | None:
+    needle = "/" + rel.split("hermes-agent/", 1)[-1]
+    if any(m in needle for m in TEXT_KEEP_SOURCE):
+        return "keep-source"
+    if any(m in needle for m in TEXT_KEEP_DETECTOR):
+        return "keep-detector"
+    if any(m in needle for m in TEXT_KEEP_DOC):
+        return "keep-doc"
+    return None
+
+
+def _at_path_start(text: str, j: int) -> bool:
+    if j == 0 or text[j - 1] in TEXT_DELIM:
+        return True
+    pre = text[:j]
+    return any(pre.endswith(f) for f in TEXT_FLAGS)
+
+
+def _rewrite_text_occurrences(text: str, src: str, dst: str) -> tuple[str, int, int]:
+    """只重写路径起始的 mount root；返回 (新文本, 改写数, 保留数)。"""
+    out, i, n = [], 0, 0
+    kept = 0
+    while True:
+        j = text.find(src, i)
+        if j < 0:
+            break
+        out.append(text[i:j])
+        if _at_path_start(text, j):
+            out.append(dst)
+            n += 1
+        else:
+            out.append(src)
+            kept += 1
+        i = j + len(src)
+    out.append(text[i:])
+    return "".join(out), n, kept
 
 
 def _remap_path(value: str, src: str, dst: str) -> str:
@@ -239,7 +298,7 @@ def run(root: Path, stats: Stats) -> None:
             else:
                 stats.elf_unchanged += 1
 
-    # --- 第四遍：范围内之外的残留文本（仅统计，不重写） ---
+    # --- 第四遍：范围外文本（路径起始 mount root 重写；内嵌字面段保留） ---
     for dirpath, _d, filenames in os.walk(root):
         for name in filenames:
             p = Path(dirpath) / name
@@ -249,16 +308,44 @@ def run(root: Path, stats: Stats) -> None:
                 with open(p, "rb") as fh:
                     if fh.read(4) == b"\x7fELF":
                         continue
-                data = p.read_bytes()
+                raw = p.read_bytes()
             except OSError:
                 continue
-            if SRC_PREFIX.encode() in data:
-                first = _is_text_shebang(p)
-                if first is not None and SRC_PREFIX.encode() in first:
-                    continue
-                if name.startswith("_sysconfigdata") and name.endswith(".py"):
-                    continue
+            if SRC_PREFIX.encode() not in raw:
+                continue
+            if name.startswith("_sysconfigdata") and name.endswith(".py"):
+                continue
+            first = _is_text_shebang(p)
+            if first is not None and SRC_PREFIX.encode() in first:
                 stats.other_text_prefixed += 1
+                continue
+            rel = str(p.relative_to(root))
+            stats.text_files_scanned += 1
+            reason = _text_keep_reason(rel)
+            try:
+                text = raw.decode("utf-8")
+                enc = "utf-8"
+            except UnicodeDecodeError:
+                try:
+                    text = raw.decode("latin-1")
+                    enc = "latin-1"
+                except UnicodeDecodeError:
+                    continue
+            if reason:
+                stats.text_occurrences_kept += text.count(SRC_PREFIX)
+                stats.text_kept_files += 1
+                continue
+            new_text, n, kept = _rewrite_text_occurrences(text, SRC_PREFIX, _PREFIX)
+            stats.text_occurrences_kept += kept
+            if n:
+                stats.text_files_rewritten += 1
+                stats.text_occurrences_rewritten += n
+                if len(stats.text_examples) < 8:
+                    stats.text_examples.append(f"{rel}  ×{n}")
+                if not stats.dry_run:
+                    p.write_bytes(new_text.encode(enc))
+            else:
+                stats.text_kept_files += 1
 
 
 def report(stats: Stats) -> None:
@@ -287,8 +374,14 @@ def report(stats: Stats) -> None:
     print(f"    绝对目标含源前缀 ............ {stats.symlinks_absolute_prefixed}")
     print(f"    {('将重写' if stats.dry_run else '已重写'):<28} {stats.symlinks_rewritten}")
     print(f"    相对目标含源前缀段 .......... {stats.symlinks_relative_prefixed}（按设计保留，不改）")
-    print("[i] 范围外残留文本（仅统计，不重写）")
-    print(f"    含源前缀的文本文件 .......... {stats.other_text_prefixed}")
+    print("[i] 范围外文本（M1：路径起始 mount root 重写）")
+    print(f"    含源前缀的文本文件（不含 shebang/sysconfig） {stats.text_files_scanned}")
+    print(f"    {('将重写' if stats.dry_run else '已重写')}文件数 ............ {stats.text_files_rewritten}")
+    print(f"    {('将重写' if stats.dry_run else '已重写')}出现次数 ............ {stats.text_occurrences_rewritten}")
+    print(f"    保留出现次数（内嵌/资产/文档） {stats.text_occurrences_kept}")
+    print(f"    保留文件数（无可改/资产） ..... {stats.text_kept_files}")
+    for line in stats.text_examples:
+        print(f"    改: {line}")
     for rel, tgt in stats.symlink_examples:
         print(f"    symlink 例: {rel} -> {tgt}")
     for line in stats.no_fit_paths[:10]:
