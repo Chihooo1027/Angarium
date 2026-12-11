@@ -1,0 +1,158 @@
+# aarch64-verify.yml — 在 GitHub 托管 runner 上用 aarch64 用户态（qemu-user + binfmt）
+# 验证 Angarium 的 payload 前缀重写结果。
+#
+# 能力边界（重要，不要把它当成真机验证）：
+#   能验证：payload 里 aarch64 ELF 的结构与 DT_RUNPATH 指向、Termux 挂载根残留为 0、
+#           shebang 解释器在 payload 内可解析、is_android_install() 在 sys.platform
+#           为 "android"/"linux" 两种取值下的分支语义（在真正的 aarch64 上执行）。
+#   不能验证：payload 的 ELF 是 bionic（PT_INTERP=/system/bin/linker64），qemu-user 没有
+#           Android sysroot，无法 exec 它们；所以真实 sys.prefix、hermes --version、
+#           hermes doctor、开机自启都仍需 rooted Android 真机。
+#
+# 依赖：全部使用 GitHub 官方 action，不需要任何 secret。
+# 触发：手动（workflow_dispatch）+ 推送到 main 时对相关路径变更自动跑。
+name: aarch64-verify
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/**"
+      - ".github/workflows/aarch64-verify.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aarch64-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qemu-user-aarch64:
+    name: aarch64 user-mode verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Checkout engine source (pure-txt mirror)
+        # 仓库只放文本；payload 由 M0 的 canary deb 解包而来。这里通过仓库变量
+        # 指定 deb 的可获取位置；未配置时跳过运行验证（如实标 SKIP，不伪装 PASS）。
+        id: engine
+        env:
+          ENGINE_DEB_URL: ${{ vars.ANGARIUM_ENGINE_DEB_URL }}
+          ENGINE_DEB_SHA256: ${{ vars.ANGARIUM_ENGINE_DEB_SHA256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          if [ -z "${ENGINE_DEB_URL:-}" ]; then
+            echo "::notice::未设置 ANGARIUM_ENGINE_DEB_URL，跳过 payload 运行验证（SKIP，不是 PASS）"
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          curl -fsSL --retry 3 -o build/hermes-termux.deb "$ENGINE_DEB_URL"
+          if [ -n "${ENGINE_DEB_SHA256:-}" ]; then
+            echo "${ENGINE_DEB_SHA256}  build/hermes-termux.deb" | sha256sum -c -
+          fi
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends binutils file qemu-user-static binfmt-support python3-yaml
+
+      - name: Register aarch64 binfmt
+        run: |
+          set -euo pipefail
+          echo "binfmt handlers (before):"
+          ls /proc/sys/fs/binfmt_misc/ || true
+          if [ ! -f /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+            # 与本地干跑同一手段：容器内自带 qemu-aarch64，注册到内核 binfmt。
+            docker run --privileged --rm tonistiigi/binfmt:latest --install arm64
+          fi
+          echo "binfmt handlers (after):"
+          ls /proc/sys/fs/binfmt_misc/
+          cat /proc/sys/fs/binfmt_misc/qemu-aarch64
+          # 冒烟：必须真的能跑 aarch64
+          test "$(docker run --rm --platform linux/arm64 alpine:latest uname -m)" = "aarch64"
+
+      - name: Static checks (architecture-independent)
+        run: |
+          set -euo pipefail
+          bash -n scripts/verify_prefix.sh
+          bash -n scripts/verify_qemu.sh
+          sh -n scripts/verify_on_device.sh
+          python3 -c "import yaml,sys; yaml.safe_load(open('.github/workflows/aarch64-verify.yml',encoding='utf-8')); print('workflow yaml: OK')"
+
+      - name: Unpack + rewrite payload
+        if: steps.engine.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          bash scripts/extract_deb.sh --deb build/hermes-termux.deb --stage build/stage
+          python3 scripts/rewrite_prefix.py --root build/stage --json build/rewrite-stats.json
+          # §2 的 is_termux() 补丁也必须应用，否则 verify_qemu [3] 找不到 is_android_install。
+          # 补丁的 --root 是 hermes-agent 包目录（脚本按 app/... 相对路径定位）。
+          python3 scripts/patch_is_termux.py \
+            --root build/stage/data/data/com.termux/files/usr/lib/hermes-agent
+
+      - name: Static prefix verification
+        if: steps.engine.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          bash scripts/verify_prefix.sh --root build/stage --stats build/rewrite-stats.json | tee build/verify-prefix.log
+          grep -q '==== RESULT: PASS ====' build/verify-prefix.log
+
+      - name: Idempotency (second pass must be all zero)
+        if: steps.engine.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          python3 scripts/rewrite_prefix.py --root build/stage --dry-run --json build/idem.json | tee build/idem.log
+          grep -q '将重写                          0' build/idem.log
+
+      - name: aarch64 user-mode verification
+        if: steps.engine.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          sh scripts/verify_qemu.sh --root build/stage | tee build/verify-qemu.log
+          # exit 3 表示「环境不具备，未验证」；CI 上 binfmt 已注册，不允许落到 SKIP。
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -eq 3 ]; then
+            echo "::error::aarch64 用户态不可用，验证未执行"
+            exit 1
+          fi
+          exit "$rc"
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aarch64-verify-evidence
+          path: |
+            build/verify-prefix.log
+            build/verify-qemu.log
+            build/idem.log
+            build/rewrite-stats.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  # 显式记录「本条仍 blocked」：托管 runner 无法提供 rooted Android 真机。
+  device-only-blocked:
+    name: device-only checks (informational)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: State the boundary
+        run: |
+          cat <<'EOF'
+          以下项目无法在 GitHub 托管 runner 上验证，必须真机：
+            - python3.14 -c "import sys; print(sys.prefix)" == /data/local/tmp/angarium
+            - hermes --version / hermes doctor
+            - 开机自启、后台常驻
+          原因：payload 为 bionic aarch64（PT_INTERP=/system/bin/linker64），
+                qemu-user 缺 Android sysroot；专用 emulator action 只支持 x86/x86_64 镜像。
+          本 job 仅做记录，不代表任何验证通过。
+          EOF
