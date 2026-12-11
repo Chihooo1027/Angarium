@@ -25,11 +25,19 @@
 
 目标：把 `build/stage` 迁移到设备上的 `/data/local/tmp/angarium/`，跑通三件套。
 
+**进展（2026-12-11）**：本地可做部分已完成并验证；真机项仍 blocked（本机 x86_64、无 rooted 设备）。**已补齐 GitHub Actions 方案**（`.github/workflows/aarch64-verify.yml` + `scripts/verify_qemu.sh`）：托管 runner 用 qemu-user/binfmt 提供真实 aarch64 用户态，可覆盖 ELF 结构 / RUNPATH / 残留 / 分支语义；bionic payload 的真实 `sys.prefix`、`hermes --version`、自启仍需真机。workflow 只落盘未推送。详见 `docs/M1-report.md` §5。
+
+- [x] 范围外文本 59 文件处理：文本通道改写 **30 文件 / 348 处**（另有 8 处首行由 shebang 通道处理，合计 356 处），保留 82 处并逐类说明理由；二跑幂等 0。**已验证**
+- [x] 上游 `is_termux()` 22 行处置：2 定义 + 1 注释保留，19 调用点改判为新增的 `is_android_install()`（对真 Termux 与桌面 Linux 行为不变），删除 0；`compileall` exit 0。**已验证**
+- [x] M0 四步链在全新解包树上重跑：解包/预演/重写/校验 exit 全 0，`verify_prefix.sh` = `==== RESULT: PASS ====`，四类残留 0。**已验证**
+- [x] 真机验证脚本 `scripts/verify_on_device.sh`（96 行、755、`bash -n` exit 0）就绪。**已完成，未运行**
 - [ ] 暂存树从 `data/data/com.termux/files/usr` 布局**迁移**为 `/data/local/tmp/angarium` 布局（目录搬迁 + 内容 prefix 对齐）。**待验证**
-- [ ] 设备端真正运行 `python3.14 -c "import sys;print(sys.prefix)"` 等于 `/data/local/tmp/angarium`。**待验证**（M0 只有静态证据）
-- [ ] `hermes --version` 正常输出。**待验证**
-- [ ] `hermes doctor` 正常。**待验证**
-- [ ] 处理上游 22 处 `is_termux()` 分支：新前缀不含 `com.termux/files/usr` → `is_termux()` 返回 False → browser_launcher / gateway ×6 / doctor_tools ×6 / tools_config_post_setup ×2 / doctor_platform / browser_runtime / update_contract 等改道。**待验证**（数量来自既有调研，未在本轮复核源码）
+- [x] aarch64 用户态验证脚本 `scripts/verify_qemu.sh`（5 节、退出码 3=未验证）+ 本地干跑 `scripts/ci_dryrun_local.sh` 全链 exit 0。**已验证（本地 x86_64 + binfmt arm64）**
+- [x] GitHub Actions workflow `.github/workflows/aarch64-verify.yml`（2 job，YAML `safe_load` exit 0，`bash -n`/`sh -n` exit 0）。**已落盘，未推送、未产生 CI run**
+- [ ] 在 GitHub 上实际跑通 workflow（需先推送 + 配置 `vars.ANGARIUM_ENGINE_DEB_URL`）。**待执行：等待用户批准推送**
+- [ ] 设备端真正运行 `python3.14 -c "import sys;print(sys.prefix)"` 等于 `/data/local/tmp/angarium`。**blocked：无可用 rooted aarch64 设备（CI 也补不了，payload 为 bionic）**
+- [ ] `hermes --version` 正常输出。**blocked：同上**
+- [ ] `hermes doctor` 正常。**blocked：同上**
 
 > M0–M1 合起来足以证伪整条路线；这也是最短闭环。
 
