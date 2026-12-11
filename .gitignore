@@ -1,0 +1,16 @@
+# 不要把大文件放进仓库目录（本文件保障这一点）。
+# 大文件：deb、解包树、payload、构建产物。
+
+# 构建 / 暂存 / 产物
+build/
+dist/
+stage/
+
+# 上游 deb 与 payload
+*.deb
+payload/
+work/
+
+# Python
+__pycache__/
+*.pyc
