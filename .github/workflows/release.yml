@@ -1,0 +1,306 @@
+# release.yml — 构建并发布 Angarium（壳 APK + 引擎 payload）。
+#
+# 全链路在 GitHub 托管 runner 上完成；**本地不下载任何大文件**（deb / payload
+# / APK 都在 runner 上生成，产物只进 Actions artifact 与 GitHub Release）。
+#
+#   job resolve → job payload（重写+打包+校验） → job shell（编译签名 APK）
+#              → job publish（tag 或 workflow_dispatch publish=true 时建 Release）
+#
+# secrets（可选；缺省时 shell job 用一次性 debug key 并明确告警，不伪装正式签名）:
+#   ANGARIUM_KEYSTORE_B64 / ANGARIUM_KS_PASS / ANGARIUM_KS_ALIAS
+# 不需要仓库变量：引擎 deb 从上游公开 canary 索引自动解析（含 sha256）。
+#
+# 未验证边界（诚实标注）：payload 是 bionic aarch64，qemu-user 无法执行 →
+# 真机上的 sys.prefix / hermes --version / doctor / 自启仍需 rooted Android 设备；
+# 本 workflow 只保证「结构对、前缀对、包可验、可装」。
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "true = 创建 GitHub Release；false = 只构建并归档产物"
+        type: boolean
+        default: false
+      shell_version:
+        description: "壳版本号（workflow_dispatch 用）"
+        type: string
+        default: "0.1.0"
+      tag:
+        description: "Release tag（publish=true 时用；留空 = v<shell_version>）"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ANDROID_BUILD_TOOLS_ZIP: "build-tools_r34-linux.zip"
+  ANDROID_PLATFORM_ZIP: "platform-34-ext7_r03.zip"
+  ANDROID_BUILD_TOOLS_ZIP: "build-tools_r34-linux.zip"
+  ANDROID_PLATFORM_ZIP: "platform-34-ext7_r03.zip"
+
+jobs:
+  resolve:
+    name: resolve engine deb
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      available: ${{ steps.r.outputs.available }}
+      url: ${{ steps.r.outputs.engine_url }}
+      sha256: ${{ steps.r.outputs.engine_sha256 }}
+      version: ${{ steps.r.outputs.engine_version }}
+      version_asset: ${{ steps.r.outputs.engine_version_asset }}
+      filename: ${{ steps.r.outputs.engine_filename }}
+      resolved_from: ${{ steps.r.outputs.resolved_from }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve upstream deb (scripts/resolve_engine.sh)
+        id: r
+        env:
+          ANGARIUM_ENGINE_DEB_URL: ${{ vars.ANGARIUM_ENGINE_DEB_URL }}
+          ANGARIUM_ENGINE_DEB_SHA256: ${{ vars.ANGARIUM_ENGINE_DEB_SHA256 }}
+        run: bash scripts/resolve_engine.sh
+
+      - name: Report
+        run: |
+          echo "available=${{ steps.r.outputs.available }}"
+          echo "version=${{ steps.r.outputs.version }}"
+          echo "resolved_from=${{ steps.r.outputs.resolved_from }}"
+
+  payload:
+    name: build payload (rewrite + pack + verify)
+    needs: resolve
+    if: needs.resolve.outputs.available == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends binutils file dpkg tar gzip
+
+      - name: Download engine deb (sha256 verified)
+        env:
+          URL: ${{ needs.resolve.outputs.url }}
+          SHA: ${{ needs.resolve.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o build/hermes-termux.deb "$URL"
+          if [ -n "$SHA" ]; then
+            echo "$SHA  build/hermes-termux.deb" | sha256sum -c -
+          fi
+
+      - name: Extract + rewrite prefix + patch is_termux
+        run: |
+          set -euo pipefail
+          bash scripts/extract_deb.sh --deb build/hermes-termux.deb --stage build/stage
+          python3 scripts/rewrite_prefix.py --root build/stage --json build/rewrite-stats.json
+          python3 scripts/patch_is_termux.py \
+            --root build/stage/data/data/com.termux/files/usr/lib/hermes-agent
+
+      - name: Static prefix verification (must PASS)
+        run: |
+          set -euo pipefail
+          bash scripts/verify_prefix.sh --root build/stage --stats build/rewrite-stats.json | tee build/verify-prefix.log
+          grep -q '==== RESULT: PASS ====' build/verify-prefix.log
+
+      - name: Idempotency (second rewrite must be all zero)
+        run: |
+          set -euo pipefail
+          python3 scripts/rewrite_prefix.py --root build/stage --dry-run --json build/idem.json | tee build/idem.log
+          grep -q '将重写                          0' build/idem.log
+
+      - name: Pack payload archive
+        id: pack
+        env:
+          VER: ${{ needs.resolve.outputs.version }}
+          VER_ASSET: ${{ needs.resolve.outputs.version_asset }}
+          DEB_SHA: ${{ needs.resolve.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          OUT="build/Angarium-payload-${VER_ASSET}.tar.gz"
+          python3 scripts/pack_payload.py \
+            --stage-usr build/stage/data/data/com.termux/files/usr \
+            --out "$OUT" \
+            --prefix /data/local/tmp/angarium \
+            --engine-version "$VER" \
+            --deb-sha256 "$DEB_SHA"
+          echo "archive=$OUT" >> "$GITHUB_OUTPUT"
+
+      - name: Verify payload archive (must PASS)
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_payload.py --archive build/Angarium-payload-${{ needs.resolve.outputs.version_asset }}.tar.gz \
+            | tee build/verify-payload.log
+          grep -q '==== RESULT: PASS ====' build/verify-payload.log
+
+      - name: Upload payload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: payload
+          path: |
+            build/Angarium-payload-*.tar.gz
+            build/Angarium-payload-*.tar.gz.sha256
+            build/verify-prefix.log
+            build/verify-payload.log
+          if-no-files-found: error
+          retention-days: 7
+
+  shell:
+    name: build shell apk
+    needs: [resolve]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      apk_name: ${{ steps.apk.outputs.apk_name }}
+      signed_with: ${{ steps.ks.outputs.signed_with }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install JDK + unzip
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends openjdk-17-jdk-headless unzip zip
+
+      - name: Download Android build-tools + platform jar
+        run: |
+          set -euo pipefail
+          mkdir -p build/sdk
+          curl -fsSL --retry 3 -o build/sdk/bt.zip \
+            "https://dl.google.com/android/repository/${ANDROID_BUILD_TOOLS_ZIP}"
+          curl -fsSL --retry 3 -o build/sdk/plat.zip \
+            "https://dl.google.com/android/repository/${ANDROID_PLATFORM_ZIP}"
+          mkdir -p build/sdk/bt build/sdk/platform
+          unzip -q -o build/sdk/bt.zip -d build/sdk/bt
+          unzip -q -o build/sdk/plat.zip -d build/sdk/platform
+          BT_DIR=$(dirname "$(find build/sdk/bt -maxdepth 3 -name aapt2 | head -1)")
+          echo "build-tools: $BT_DIR"; ls "$BT_DIR" | head -20
+          echo "BT_DIR=$BT_DIR" >> "$GITHUB_ENV"
+          JAR=$(find build/sdk/platform -maxdepth 3 -name android.jar | head -1)
+          echo "android.jar: $JAR"
+          echo "PLATFORM_JAR=$JAR" >> "$GITHUB_ENV"
+
+      - name: Decode signing keystore (secret)
+        id: ks
+        env:
+          KS_B64: ${{ secrets.ANGARIUM_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANGARIUM_KS_PASS }}
+          KS_ALIAS: ${{ secrets.ANGARIUM_KS_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KS_ALIAS" ]; then
+            echo "$KS_B64" | base64 -d > build/release.p12
+            echo "signed_with=release" >> "$GITHUB_OUTPUT"
+            echo "release signing keystore: OK"
+          else
+            echo "::warning::未配置 ANGARIUM_KEYSTORE_B64 / ANGARIUM_KS_PASS / ANGARIUM_KS_ALIAS —— 使用一次性 debug key"
+            echo "signed_with=debug-ephemeral" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK
+        id: apk
+        env:
+          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.1.0' }}
+          KS_ALIAS: ${{ secrets.ANGARIUM_KS_ALIAS }}
+          KS_PASS: ${{ secrets.ANGARIUM_KS_PASS }}
+        run: |
+          set -euo pipefail
+          SHELL_VER="${SHELL_VER:-0.1.0}"
+          ENGINE_VER=$(printf '%s' "${{ needs.resolve.outputs.version_asset }}" | tr -d '/')
+          [ -n "$ENGINE_VER" ] || ENGINE_VER="unversioned"
+          OUT="build/Angarium-${SHELL_VER}-${ENGINE_VER}.apk"
+          ARGS=(--out "$OUT" --version-name "$SHELL_VER" --version-code "${GITHUB_RUN_NUMBER:-1}"
+                --build-tools "$BT_DIR" --platform-jar "$PLATFORM_JAR")
+          if [ "${{ steps.ks.outputs.signed_with }}" = "release" ]; then
+            ARGS+=(--keystore build/release.p12 --ks-type pkcs12
+                   --ks-pass "pass:${KS_PASS}" --ks-alias "$KS_ALIAS")
+          fi
+          bash scripts/build_apk.sh "${ARGS[@]}"
+          sha256sum "$OUT" | awk '{print $1"  "$2}' > "${OUT}.sha256"
+          echo "apk_name=$(basename "$OUT")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: |
+            build/Angarium-*.apk
+            build/Angarium-*.apk.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish release
+    needs: [resolve, payload, shell]
+    if: github.event_name == 'push' || inputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Prepare notes
+        env:
+          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.1.0' }}
+          ENGINE_VER: ${{ needs.resolve.outputs.version }}
+          ENGINE_VER_ASSET: ${{ needs.resolve.outputs.version_asset }}
+          SIGNED_WITH: ${{ needs.shell.outputs.signed_with }}
+        run: |
+          set -euo pipefail
+          SHELL_VER="${SHELL_VER:-0.1.0}"
+          python3 scripts/render_release_notes.py \
+            --template docs/release-notes-template.md \
+            --apk-name "Angarium-${SHELL_VER}-${ENGINE_VER_ASSET}.apk" \
+            --payload-name "Angarium-payload-${ENGINE_VER_ASSET}.tar.gz" \
+            --shell-version "$SHELL_VER" \
+            --engine-version "$ENGINE_VER" \
+            --signed-with "$SIGNED_WITH" \
+            --out dist/notes.md
+          sed -n '1,12p' dist/notes.md
+
+      - name: Collect dist files + SHA256SUMS
+        run: |
+          set -euo pipefail
+          mkdir -p dist/all
+          find dist -type f \( -name '*.apk' -o -name '*.apk.sha256' -o -name '*.tar.gz' \
+            -o -name '*.tar.gz.sha256' -o -name 'verify-prefix.log' -o -name 'verify-payload.log' \) \
+            -print -exec cp {} dist/all/ \;
+          cd dist/all && sha256sum * > SHA256SUMS && cat SHA256SUMS
+
+      - name: Create / update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.tag }}
+          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.1.0' }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${TAG_INPUT:-v${SHELL_VER}}"
+          fi
+          echo "tag: $TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/all/* --clobber
+            gh release edit "$TAG" --notes-file dist/notes.md
+          else
+            gh release create "$TAG" dist/all/* --title "Angarium ${TAG}" --notes-file dist/notes.md
+          fi
+          echo "release: $(gh release view "$TAG" --json url -q .url)"

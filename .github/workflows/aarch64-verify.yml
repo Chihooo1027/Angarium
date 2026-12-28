@@ -45,54 +45,30 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Checkout engine source (auto-resolve canary deb)
-        # 仓库只放文本；payload 由 M0 的 canary deb 解包而来。
-        # 解析顺序：
-        #   1) 仓库变量 ANGARIUM_ENGINE_DEB_URL（若已配置，优先）
-        #   2) 否则从上游公开索引 releases/termux/canary/dists/hermes-canary/main/
-        #      binary-aarch64/Packages 取最新一条的 Filename + SHA256（无需任何凭据）
-        # 两路都取不到时如实标 SKIP，不伪装 PASS。
+        # 解析逻辑集中在 scripts/resolve_engine.sh（release.yml 复用同一脚本，
+        # 避免两处口径漂移）：仓库变量优先 → 上游公开 canary 索引 → SKIP。
         id: engine
         env:
-          ENGINE_DEB_URL: ${{ vars.ANGARIUM_ENGINE_DEB_URL }}
-          ENGINE_DEB_SHA256: ${{ vars.ANGARIUM_ENGINE_DEB_SHA256 }}
+          ANGARIUM_ENGINE_DEB_URL: ${{ vars.ANGARIUM_ENGINE_DEB_URL }}
+          ANGARIUM_ENGINE_DEB_SHA256: ${{ vars.ANGARIUM_ENGINE_DEB_SHA256 }}
         run: |
           set -euo pipefail
           mkdir -p build
-          UPSTREAM_INDEX="https://hermes-assets.nousresearch.com/releases/termux/canary/dists/hermes-canary/main/binary-aarch64/Packages"
-          if [ -z "${ENGINE_DEB_URL:-}" ]; then
-            echo "::notice::未设置 ANGARIUM_ENGINE_DEB_URL，尝试自动解析上游 canary 索引"
-            curl -fsSL --retry 3 -o build/upstream-Packages "$UPSTREAM_INDEX" || true
-            if [ -s build/upstream-Packages ]; then
-              # .deb 里的索引字段顺序为 Filename 先、SHA256 后（同一 stanza），
-              # 用 awk 取同一记录内的这两个字段，避免误配到相邻版本。
-              RESOLVED=$(awk '
-                /^Package:/    { pkg=$2 }
-                /^Filename:/   { fn=substr($0, index($0,$2)) }
-                /^SHA256:/     { sha=$2 }
-                /^$/           { if (pkg=="hermes-agent" && fn!="") { print fn "\t" sha; fn=""; sha=""; pkg="" } }
-                END            { if (pkg=="hermes-agent" && fn!="") print fn "\t" sha }
-              ' build/upstream-Packages | tail -1)
-              if [ -n "$RESOLVED" ]; then
-                FILENAME=$(printf '%s' "$RESOLVED" | cut -f1)
-                ENGINE_DEB_SHA256=$(printf '%s' "$RESOLVED" | cut -f2)
-                ENGINE_DEB_URL="https://hermes-assets.nousresearch.com/releases/termux/canary/$FILENAME"
-                echo "::notice::自动解析上游 deb: $FILENAME (sha256=$ENGINE_DEB_SHA256)"
-                echo "resolved_from=upstream-index" >> "$GITHUB_OUTPUT"
-                echo "resolved_filename=${FILENAME##*/}" >> "$GITHUB_OUTPUT"
-              fi
-            fi
-          fi
-          if [ -z "${ENGINE_DEB_URL:-}" ]; then
-            echo "::notice::既无 ANGARIUM_ENGINE_DEB_URL 也未解析到上游索引，跳过 payload 运行验证（SKIP，不是 PASS）"
-            echo "available=false" >> "$GITHUB_OUTPUT"
+          OUT=$(mktemp)
+          GITHUB_OUTPUT="$OUT" bash scripts/resolve_engine.sh
+          AVAIL=$(sed -n 's/^available=//p' "$OUT" | tail -1)
+          URL=$(sed -n 's/^engine_url=//p' "$OUT" | tail -1)
+          SHA=$(sed -n 's/^engine_sha256=//p' "$OUT" | tail -1)
+          { echo "available=${AVAIL:-false}"; grep -v '^available=' "$OUT" || true; } >> "$GITHUB_OUTPUT"
+          rm -f "$OUT"
+          if [ "${AVAIL:-false}" != "true" ]; then
+            echo "::notice::未解析到引擎 deb，payload 相关步骤将 SKIP（不是 PASS）"
             exit 0
           fi
-          curl -fsSL --retry 3 -o build/hermes-termux.deb "$ENGINE_DEB_URL"
-          if [ -n "${ENGINE_DEB_SHA256:-}" ]; then
-            echo "${ENGINE_DEB_SHA256}  build/hermes-termux.deb" | sha256sum -c -
-            echo "sha256_verified=true" >> "$GITHUB_OUTPUT"
+          curl -fsSL --retry 3 -o build/hermes-termux.deb "$URL"
+          if [ -n "$SHA" ]; then
+            echo "$SHA  build/hermes-termux.deb" | sha256sum -c -
           fi
-          echo "available=true" >> "$GITHUB_OUTPUT"
 
       - name: Install toolchain
         # 注意：ubuntu-latest 现为 ubuntu-26.04，其源里没有 qemu-user-static
