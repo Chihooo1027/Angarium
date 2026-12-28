@@ -44,8 +44,6 @@ concurrency:
 env:
   ANDROID_BUILD_TOOLS_ZIP: "build-tools_r34-linux.zip"
   ANDROID_PLATFORM_ZIP: "platform-34-ext7_r03.zip"
-  ANDROID_BUILD_TOOLS_ZIP: "build-tools_r34-linux.zip"
-  ANDROID_PLATFORM_ZIP: "platform-34-ext7_r03.zip"
 
 jobs:
   resolve:
