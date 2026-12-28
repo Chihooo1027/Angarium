@@ -13,10 +13,13 @@
 | **M0** | canary deb 解包 + 前缀重写脚本与本地验证 | ✅ **已完成** |
 | **M1** | aarch64 用户态（GitHub Actions qemu）验证前缀重写与分支语义 | ✅ **已完成（CI）**；真机执行仍 blocked |
 | **M2** | 发布流水线：壳 APK 构建签名 + 引擎 payload 打包校验 → GitHub Release | ✅ **已完成** — 见 [`docs/M2-report.md`](docs/M2-report.md) |
-| M3–M5 | 原子切换回滚 / dashboard / root·Shizuku + 漂移守卫 | ⬜ 未开始（见 `docs/ROADMAP.md`） |
+| **M2.1** | 闪退修复 + WebView GUI（dashboard 127.0.0.1:9119）+ `web_dist` 进 payload | ✅ **v0.2.0 已发布**；真机运行仍 blocked |
+| M3 / M5 | 原子切换回滚 / root·Shizuku + 漂移守卫 | ⬜ 未开始（见 `docs/ROADMAP.md`） |
 
-**首个版本已发布**：<https://github.com/Chihooo1027/Angarium/releases/tag/v0.1.0>
-（release run `52242226592` 全绿；产物：壳 APK 16,787 B、引擎 payload 260,646,107 B、`SHA256SUMS`、两份校验日志）。
+**最新版本 v0.2.0**：<https://github.com/Chihooo1027/Angarium/releases/tag/v0.2.0>
+（run `52259727207` 4/4 绿；壳 APK 20,883 B，dex 14,160 B / 5 类齐全；payload 261,648,660 B 含 `web_dist`）
+v0.1.0（<https://github.com/Chihooo1027/Angarium/releases/tag/v0.1.0>）已废弃：其 APK 的 `classes.dex` 只有 1,116 B，
+`MainActivity` 主体缺失 → 打开即闪退。
 
 构建与校验全部在 GitHub Actions runner 上执行，**仓库里只有文本脚本，没有 deb / payload / APK / SDK**。
 
@@ -27,14 +30,14 @@
 
 ```bash
 # 方式 A：推 tag 即发布
-git tag v0.1.0 && git push origin v0.1.0
+git tag v0.2.0 && git push origin v0.2.0
 
 # 方式 B：手动触发（publish=false 只构建归档；publish=true 建 Release）
-gh workflow run release.yml -f publish=true -f shell_version=0.1.0 -f tag=v0.1.0
+gh workflow run release.yml -f publish=true -f shell_version=0.2.0 -f tag=v0.2.0
 ```
 
-流水线 4 个 job：`resolve`（解析上游 canary deb）→ `payload`（解包/重写/校验/打包/归档校验）→
-`shell`（build-tools 34 + android.jar → javac/d8/aapt2/zipalign/apksigner）→ `publish`（SHA256SUMS + Release）。
+流水线 4 个 job：`resolve`（解析上游 canary deb）→ `payload`（解包/重写/校验/**web_dist Range 抽取**/打包/归档校验）→
+`shell`（build-tools 34 + android.jar → javac/d8/aapt2/zipalign/apksigner，带 dex 内容门禁）→ `publish`（SHA256SUMS + Release）。
 
 签名：仓库 secret `ANGARIUM_KEYSTORE_B64` / `ANGARIUM_KS_PASS` / `ANGARIUM_KS_ALIAS`（缺省时降级为一次性 debug key 并明确告警）。
 

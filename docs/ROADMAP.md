@@ -45,16 +45,26 @@
 
 ## M2 — 更新壳（通道 B：自造壳，不走 `hermes update`）
 
-**进展（2026-12-28）：首个版本已发布** — https://github.com/Chihooo1027/Angarium/releases/tag/v0.1.0
-（run `52242226592`，resolve / payload / shell / publish 4 job 全 success；详见 `docs/M2-report.md`）
+**进展（2026-12-28）**：v0.2.0 已发布 — https://github.com/Chihooo1027/Angarium/releases/tag/v0.2.0
+（run `52259727207`，4 job 全 success；壳改为 WebView GUI，`web_dist` 已进 payload；见 `docs/M2-report.md` §v0.2.0）
+v0.1.0 已发布 — https://github.com/Chihooo1027/Angarium/releases/tag/v0.1.0（run `52242226592`）
 
 - [x] 固定 APK 壳 `io.angarium.app` + 外置 payload `/sdcard/Angarium/payload.tar.gz`。**已实测（CI 构建 + 签名 + 发布）**
-- [x] 更新契约：payload 内无 `install-stamp.json`（已实测 deb 内不存在）→ 走**通道 B**：壳管 payload 版本，不调 `hermes update`。**已实测**
+- [x] 更新契约：**通道 B** —— 壳管 payload 版本，不调 `hermes update`。**已实测**；更正：payload 内
+  **确有** `app/install-stamp.json`（`distribution: apt-termux`、`updateMechanism: external`），
+  因此通道 B 靠「永不调用 `hermes update`」，而不是靠该文件缺失。
 - [x] 产物命名 `Angarium-<shell_ver>-<engine_ver>.apk` + `.sha256`（另加 `Angarium-payload-<engine_ver>.tar.gz`）。**已实测**
 - [x] 无 Gradle 的 APK 构建链 `scripts/build_apk.sh`（aapt2 link / javac -source 8 -bootclasspath / d8 / zip dex / zipalign / apksigner）。**已实测**
+- [x] **闪退修复（v0.2.0）**：javac 失败即 `exit 3`；新增 dex 内容门禁（≥ 4096 B、必须含
+  `Lio/angarium/app/{MainActivity,ClickListener,UiHandler,Worker};` 与 `dispatchAction` /
+  `startDashboard` 方法标记）。v0.2.0 dex = 14,160 B / 5 类。**已实测（CI 日志 + 下载 APK 复验）**
+- [x] **WebView GUI（v0.2.0）**：壳换成 WebView，加载 `http://127.0.0.1:9119/`；按钮 = 安装引擎 /
+  启动界面 / 停止服务 / 环境检查 / 引擎自检 / 刷新。**已实测（构建 + 静态验证；真机加载未验证）**
+- [x] shell 环境变量契约：导出 `PREFIX` / `HOME` / `HERMES_HOME` / `TMPDIR` / `HERMES_WEB_DIST`。**已实测（脚本字面量）**
 - [x] 发布流水线 `.github/workflows/release.yml`（4 job，tag `v*` 或 workflow_dispatch `publish=true`）。**已实测**
 - [x] 正式 Release 签名（仓库 secret `ANGARIUM_KEYSTORE_B64/KS_PASS/KS_ALIAS`，RSA 4096）。**已实测（apksigner v2/v3 = true；v1 = false，minSdk 26 正常）**
-- [ ] 壳内「环境检查 / 安装·更新引擎 / 引擎自检」三个按钮在真机上跑通。**blocked：无 rooted aarch64 设备**
+- [x] `pack_payload.py` 排除 `__pycache__` / `*.pyc`（本地重跑不再污染树指纹）。**已实测**
+- [ ] 壳内「安装引擎 / 启动界面 / 引擎自检」在真机上跑通。**blocked：无 rooted aarch64 设备**
 - [ ] 壳内原子切换（`PREFIX.new` → `mv` → 删旧）在真机验证；当前只是脚本写法，未在设备执行。**待验证**
 
 ---
@@ -70,8 +80,14 @@
 ## M4 — dashboard
 
 - deb 内**无** `web_dist`（只有源码 `app/web/` 3.5 M，`tui_dist` 4.1 M）→ dashboard 会抛 `WebappBuildError`。**已实测**（既有调研，deb 目录核对）
-- 解法：从 macOS 桌面包继承 `agent-payload/.../hermes_cli/web_dist/`（约 70 条目：index.html + 53 assets + 8 字体）。**待验证**
-- 备选：端上构建 `@rolldown/binding-android-arm64@1.2.13`（npm 有，2026-10-07），但 payload 的 `tools/` 无 pnpm。**待验证**
+- **已解决（v0.2.0）**：`scripts/fetch_web_dist.py` 用 HTTP Range 从同版本 Windows 安装包
+  （`HermesBundled-*-win.msixbundle` → 内层 `*-win-arm64.msix`）只取 `hermes_cli/web_dist/`
+  （48 文件 / 2,719,773 B），不下载 4.7 GB 整包；`verify_payload.py` 把 `web_dist/index.html`
+  列为必备件。**已实测（CI run 52259727207，payload 校验 PASS）**
+- 备选（未采用）：端上构建 `@rolldown/binding-android-arm64@1.2.13`（npm 有，2026-10-07），但 payload 的 `tools/` 无 pnpm。**待验证**
+- [x] 壳侧 WebView 加载 `http://127.0.0.1:9119/`，按钮「启动界面」用
+  `hermes dashboard --skip-build --no-open --host 127.0.0.1 --port 9119` 拉起。**已实测（构建 + 静态验证）**
+- [ ] 真机上 WebView 加载 dashboard 成功（需要 rooted aarch64 设备）。**blocked**
 
 ---
 

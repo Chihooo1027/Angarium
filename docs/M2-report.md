@@ -69,7 +69,40 @@ APK 签名：**正式 release keystore**（`ANGARIUM_KEYSTORE_B64/KS_PASS/KS_ALI
   而上游 deb 里 `__pycache__` 计数为 0（`dpkg-deb --fsys-tarfile | tar -tf | grep -c __pycache__` → 0）。
   也就是说 **CI 的 24601 才是「干净上游」的正确数字**，本地 28334 是污染过的旧参照。两者差 3733 files（是 `tests` 之外的余量，
   差异来自 `__pycache__` 里的 .pyc 被 `collect()` 计入）。
-- 后续待办：`pack_payload.py` 的 `collect()` 是否要显式排除 `__pycache__`/`*.pyc`（当前未做，CI 无影响，本地重跑会有）。
+- 已解决（v0.2.0）：`pack_payload.py` 的 `collect()` 现在排除 `__pycache__` / `.mypy_cache` / `.pytest_cache` / `*.pyc` / `*.pyo`。
+
+## 7b. v0.2.0（同日）：闪退修复 + WebView GUI + `web_dist`
+
+发布 run **52259727207**（`publish=true shell_version=0.2.0 tag=v0.2.0`，4/4 job success），
+Release：<https://github.com/Chihooo1027/Angarium/releases/tag/v0.2.0>
+
+| 产物 | 大小 | sha256 |
+|---|---|---|
+| `Angarium-0.2.0-0.23.6+canary.20261204T064749Z-1.apk` | 20,883 B | `865657e7…fb09e3f` |
+| `Angarium-payload-0.23.6+canary.20261204T064749Z-1.tar.gz` | 261,648,660 B | `b4cd28e6…b766f80c` |
+
+- **闪退根因**：v0.1.0 的 `classes.dex` 只有 1,116 B，`strings` 只有 `ClickListener` + 半截 `MainActivity`，
+  没有 `UiHandler` / `Worker`。原因是 `scripts/build_apk.sh` 把 javac 输出管道给
+  `grep -v "bootstrap class path" || true`，编译错误（`MainActivity.java:105/126` 静态调用
+  `UiHandler.obtainMessage`）被吞掉，且只校验「有没有 .class」而不是「有哪些类」。
+- **修法**：javac 失败即 `exit 3`；class 数必须等于源文件数；禁止匿名/内部类（`$X.class`）；
+  必须存在 `MainActivity/ClickListener/UiHandler/Worker` 四个 class；新增 dex 内容门禁
+  （≥ 4096 B，含四个 `Lio/angarium/app/*;` 类描述符 + `dispatchAction` / `startDashboard` / `runRoot` 方法标记）。
+  v0.2.0 dex = **14,160 B / 5 类**（含 `R`）。
+- **GUI**：`MainActivity` 重写为 WebView 壳（`INTERNET` 权限 + `usesCleartextTraffic`），
+  按钮：安装引擎 / 启动界面 / 停止服务 / 环境检查 / 引擎自检 / 刷新。
+  「启动界面」跑 `hermes dashboard --skip-build --no-open --host 127.0.0.1 --port 9119`
+  （`setsid/nohup` 后台，pid 落 `$PREFIX/run/dashboard.pid`，日志 `dashboard.log`），
+  然后轮询 `127.0.0.1:9119` 直到可连（最多 120 s）再 `web.loadUrl`。壳额外导出
+  `PREFIX / HOME / HERMES_HOME / TMPDIR / HERMES_WEB_DIST`（上游不读 `ANGARIUM_HOME`）。
+- **`web_dist`**：`scripts/fetch_web_dist.py` 按引擎版本推出 tag，S3 list 找
+  `HermesBundled-*-win.msixbundle`，解析外层 ZIP64 → 内层 `*-win-arm64.msix` ZIP64 中央目录，
+  用 HTTP Range 只抓 `hermes_cli/web_dist/`（48 文件 / 2,719,773 B；`index.html` 10 个引用 0 缺失）。
+  `verify_payload.py` 必备件新增 `web_dist/index.html`；`pack_payload.py` 新增 `__pycache__`/`*.pyc` 排除。
+- **新数字**：payload `files 24649 / symlinks 75 / bytes 694925432`（v0.1.0 是 24601，+48 = web_dist 文件数），
+  `tree_sha256 f3f6c17dc8e8fac015091d836e5fe5d1b65a39032fe3ef0b420d1c0532590708`，
+  `verify_payload` PASS。
+- **仍未验证**：真机上 WebView 是否真的加载出 dashboard（无 rooted aarch64 设备）。
 
 ## 6. 仍未验证 / 剩余事项
 
