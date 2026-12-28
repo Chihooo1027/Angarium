@@ -45,9 +45,17 @@
 
 ## M2 — 更新壳（通道 B：自造壳，不走 `hermes update`）
 
-- 固定 APK 壳 `io.angarium.app` + 外置 payload `/sdcard/Angarium/payload.zip`。**待验证**
-- 更新契约：payload 内 `install-stamp.json` 的 `distribution="apt-termux"` 会让上游 update 拒绝（「The package manager owns the code tree」）。M2 采用**通道 B**：不带 stamp，由壳管 payload 版本，绕开 `hermes update`。**待验证**
-- 产物命名 `Angarium-<shell_ver>-<engine_ver>.apk` + `.sha256`。**待验证**
+**进展（2026-12-28）：首个版本已发布** — https://github.com/Chihooo1027/Angarium/releases/tag/v0.1.0
+（run `52242226592`，resolve / payload / shell / publish 4 job 全 success；详见 `docs/M2-report.md`）
+
+- [x] 固定 APK 壳 `io.angarium.app` + 外置 payload `/sdcard/Angarium/payload.tar.gz`。**已实测（CI 构建 + 签名 + 发布）**
+- [x] 更新契约：payload 内无 `install-stamp.json`（已实测 deb 内不存在）→ 走**通道 B**：壳管 payload 版本，不调 `hermes update`。**已实测**
+- [x] 产物命名 `Angarium-<shell_ver>-<engine_ver>.apk` + `.sha256`（另加 `Angarium-payload-<engine_ver>.tar.gz`）。**已实测**
+- [x] 无 Gradle 的 APK 构建链 `scripts/build_apk.sh`（aapt2 link / javac -source 8 -bootclasspath / d8 / zip dex / zipalign / apksigner）。**已实测**
+- [x] 发布流水线 `.github/workflows/release.yml`（4 job，tag `v*` 或 workflow_dispatch `publish=true`）。**已实测**
+- [x] 正式 Release 签名（仓库 secret `ANGARIUM_KEYSTORE_B64/KS_PASS/KS_ALIAS`，RSA 4096）。**已实测（apksigner v2/v3 = true；v1 = false，minSdk 26 正常）**
+- [ ] 壳内「环境检查 / 安装·更新引擎 / 引擎自检」三个按钮在真机上跑通。**blocked：无 rooted aarch64 设备**
+- [ ] 壳内原子切换（`PREFIX.new` → `mv` → 删旧）在真机验证；当前只是脚本写法，未在设备执行。**待验证**
 
 ---
 

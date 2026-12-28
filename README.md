@@ -10,11 +10,33 @@
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
-| **M0** | canary deb 解包 + 前缀重写脚本与本地验证 | ✅ **已完成（本地）** |
-| M1 | 真机/模拟 aarch64 跑通 `hermes --version` / `hermes doctor` | ⬜ 未开始 |
-| M2–M5 | 更新壳 / 原子切换回滚 / dashboard / root·Shizuku | ⬜ 未开始（见 `docs/ROADMAP.md`） |
+| **M0** | canary deb 解包 + 前缀重写脚本与本地验证 | ✅ **已完成** |
+| **M1** | aarch64 用户态（GitHub Actions qemu）验证前缀重写与分支语义 | ✅ **已完成（CI）**；真机执行仍 blocked |
+| **M2** | 发布流水线：壳 APK 构建签名 + 引擎 payload 打包校验 → GitHub Release | ✅ **已完成** — 见 [`docs/M2-report.md`](docs/M2-report.md) |
+| M3–M5 | 原子切换回滚 / dashboard / root·Shizuku + 漂移守卫 | ⬜ 未开始（见 `docs/ROADMAP.md`） |
 
-M0 只在本机（x86_64）对真实 canary deb 做了解包、前缀重写与静态校验；**未接真机、未打 APK、未推送 GitHub**。详见 [`docs/M0-report.md`](docs/M0-report.md)。
+**首个版本已发布**：<https://github.com/Chihooo1027/Angarium/releases/tag/v0.1.0>
+（release run `52242226592` 全绿；产物：壳 APK 16,787 B、引擎 payload 260,646,107 B、`SHA256SUMS`、两份校验日志）。
+
+构建与校验全部在 GitHub Actions runner 上执行，**仓库里只有文本脚本，没有 deb / payload / APK / SDK**。
+
+> **未验证边界（如实标注）**：payload 内是 bionic aarch64 ELF，CI 的 qemu-user 无法执行（`/system/bin/linker64` 不存在），
+> 因此 `sys.prefix`、`hermes --version`、`hermes doctor`、开机自启、`su -c` 授权仍需 rooted aarch64 真机实测。
+
+## 发布方式
+
+```bash
+# 方式 A：推 tag 即发布
+git tag v0.1.0 && git push origin v0.1.0
+
+# 方式 B：手动触发（publish=false 只构建归档；publish=true 建 Release）
+gh workflow run release.yml -f publish=true -f shell_version=0.1.0 -f tag=v0.1.0
+```
+
+流水线 4 个 job：`resolve`（解析上游 canary deb）→ `payload`（解包/重写/校验/打包/归档校验）→
+`shell`（build-tools 34 + android.jar → javac/d8/aapt2/zipalign/apksigner）→ `publish`（SHA256SUMS + Release）。
+
+签名：仓库 secret `ANGARIUM_KEYSTORE_B64` / `ANGARIUM_KS_PASS` / `ANGARIUM_KS_ALIAS`（缺省时降级为一次性 debug key 并明确告警）。
 
 ## 目录结构
 
