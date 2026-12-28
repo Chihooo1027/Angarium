@@ -1,6 +1,6 @@
 # M1 报告 · 算力体检 + 范围外文本 + is_termux 分支 + 真机验证方案
 
-> 范围：M1 的本地部分 + §5 的 GitHub Actions 方案（workflow 只落盘，不推送）。不推送 GitHub、不打 APK、不在宿主安装 qemu（§5 的 aarch64 用户态靠既有 `tonistiigi/binfmt` 容器注册，未装包）、不跑重负载。
+> 范围：M1 的本地部分 + §5 的 GitHub Actions 方案。§5.9 为 2026-12-28 追加的真实 CI 运行结果（run 52228387127 success）。不推送 GitHub、不打 APK、不在宿主安装 qemu（§5 的 aarch64 用户态靠既有 `tonistiigi/binfmt` 容器注册，未装包）、不跑重负载。
 > 生成时间：2026-12-11。所有数字均为本轮实测；无法运行的项目明确标注「未运行 / blocked」。
 
 ## 0. 算力与环境体检（结论先行）
@@ -450,3 +450,33 @@ GitHub 托管 runner（`ubuntu-latest`，x86_64）能通过 `qemu-user-static` +
 1. 由 hermes 经 MCP 推送仓库（含 `.github/workflows/aarch64-verify.yml` 与三个脚本）。
 2. 在仓库 Settings → Variables 配置 `ANGARIUM_ENGINE_DEB_URL`（可加 sha256）。
 3. 手动触发 `aarch64-verify`，把 run 日志里的 `==== RESULT: PASS ====` 与 artifact 作为 CI 证据回填本报告 §5.5。
+
+### 5.9 GitHub Actions 真实运行结果（2026-12-28 回填）
+
+§5.5 里「未在本地执行」的第 1、2 项现在有真实 CI 结果了。工作区 `main` 依次推送 3 个 commit：
+
+| commit | 内容 |
+|---|---|
+| `697f51a` | CI 修复：toolchain 去掉 26.04 源里不存在的 `qemu-user-static`，改 `docker/setup-qemu-action@v3` 注册 arm64 binfmt；engine 步骤在无仓库变量时自动解析上游公开索引 `releases/termux/canary/dists/hermes-canary/main/binary-aarch64/Packages`（Filename + SHA256 同 stanza 取用），免配 `vars.ANGARIUM_ENGINE_DEB_URL` |
+| `5eb54e0` | `patch_is_termux.py` 增加路径别名：上游 0.23.6 把 `app/tools/browser_launcher.py` 移到 `app/browser/launcher.py`，旧 deb 与新 deb 都能命中 |
+| `ab1b8d9` | `verify_qemu.sh` 过滤 docker 首次拉镜像的 stderr 噪声（`Status: Downloaded newer image…`），修正「aarch64 可用却被判 SKIP」 |
+
+真实 run（`push` 触发，非本地干跑）：
+
+| run id | commit | 结论 |
+|---|---|---|
+| 52227477523 | `697f51a` | failure — 失败点已从 toolchain 前移到 `Unpack + rewrite payload`（0.23.6 deb 无 `browser_launcher.py`，补丁路径未命中） |
+| 52228161721 | `5eb54e0` | failure — 前 7 步全 PASS（解包/重写/补丁/静态校验/幂等 0），卡在 `verify_qemu.sh` 的 docker 拉镜像 stderr 误判 exit 3 |
+| **52228387127** | `ab1b8d9` | **success**（1m13s，两个 job 均绿） |
+
+通过 run 的关键日志（job `aarch64 user-mode verification`，artifact `aarch64-verify-evidence`）：
+
+- 上游 deb 自动解析：`hermes-agent_0.23.6~canary.20261204T064749Z-1_aarch64.deb`，sha256 `b1c2341c…fbc2b` 校验通过（197,113,628 B，38,613 文件 / 386 ELF / 807.0 MB）
+- 重写：ELF RUNPATH 377/377、shebang 16、sysconfigdata 159 处、绝对 symlink 1、范围外文本 30 文件 348 处
+- `verify_prefix.sh`：`==== RESULT: PASS ====`（4 项全 PASS）
+- 幂等二跑：`将重写 0`
+- `verify_qemu.sh`：`docker --platform linux/arm64` 可用（uname -m = aarch64）；AArch64 ELF 386；RUNPATH 残留 0；**aarch64 上实跑 `is_android_install()` 三场景 7 条断言全 PASS**（android/termux/linux）；bionic exec 探测如预期 `qemu-aarch64: Could not open '/system/bin/linker64'`（限定项，不计 FAIL）→ `==== RESULT: PASS ====`
+
+未变的部分（仍 blocked，未声称已验证）：payload 的 bionic 二进制真机 exec、`sys.prefix`、`hermes --version` / `hermes doctor`、迁移到 `/data/local/tmp/angarium`、开机自启。跑完 `543…` 那一步之后 `vars.ANGARIUM_ENGINE_DEB_URL` 分支仍未被真实用到——本次是用「自动解析上游索引」成功路径，未配置仓库变量（本地 token 对该 API 返回 403）。
+
+CI 单次实际耗时：1m13s（含 apt、qemu action、3 次 arm64 容器拉取、38k 文件解包与重写）。
