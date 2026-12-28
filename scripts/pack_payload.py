@@ -71,10 +71,16 @@ def collect(stage_usr: Path, prune: tuple[str, ...]) -> tuple[list[dict], list[s
             if rel in prune_set:
                 pruned.append(rel)
                 continue
+            if d == "__pycache__" or d == ".mypy_cache" or d == ".pytest_cache":
+                pruned.append(rel)
+                continue
             keep.append(d)
         dirnames[:] = keep
         for name in sorted(filenames):
             rel = f"{rel_dir}/{name}" if rel_dir else name
+            if name.endswith((".pyc", ".pyo")):
+                pruned.append(rel)
+                continue
             p = Path(dirpath) / name
             st = p.lstat()
             if p.is_symlink():

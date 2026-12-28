@@ -32,7 +32,8 @@ CONTRACT_MEMBERS = {"bin/hermes", "bin/hermes-agent", "bin/hermes-acp",
 REQ_FILES = ("lib/hermes-agent/manifest.json", "lib/hermes-agent/bin/hermes",
              "lib/hermes-agent/app/hermes_constants.py",
              "lib/hermes-agent/venv/pyvenv.cfg",
-             "lib/hermes-agent/tools/facts.json")
+             "lib/hermes-agent/tools/facts.json",
+             "lib/hermes-agent/app/hermes_cli/web_dist/index.html")
 REQ_DIRS = ("lib/hermes-agent/app", "lib/hermes-agent/venv",
             "lib/hermes-agent/tools", "lib/hermes-agent/bin",
             "lib/hermes-agent/runtime-libs")

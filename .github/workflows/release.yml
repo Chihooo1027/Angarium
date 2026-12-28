@@ -28,7 +28,7 @@ on:
       shell_version:
         description: "壳版本号（workflow_dispatch 用）"
         type: string
-        default: "0.1.0"
+        default: "0.2.0"
       tag:
         description: "Release tag（publish=true 时用；留空 = v<shell_version>）"
         type: string
@@ -123,6 +123,15 @@ jobs:
           python3 scripts/rewrite_prefix.py --root build/stage --dry-run --json build/idem.json | tee build/idem.log
           grep -q '将重写                          0' build/idem.log
 
+      - name: Fetch dashboard web_dist from upstream win bundle (HTTP Range only)
+        run: |
+          set -euo pipefail
+          python3 scripts/fetch_web_dist.py \
+            --version "${{ needs.resolve.outputs.version }}" \
+            --dest build/stage/data/data/com.termux/files/usr/lib/hermes-agent/app/hermes_cli/web_dist \
+            --json build/web-dist.json
+          cat build/web-dist.json
+
       - name: Pack payload archive
         id: pack
         env:
@@ -174,7 +183,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends openjdk-17-jdk-headless unzip zip
+          sudo apt-get install -y -qq --no-install-recommends openjdk-17-jdk-headless unzip zip binutils
 
       - name: Download Android build-tools + platform jar
         run: |
@@ -214,12 +223,12 @@ jobs:
       - name: Build APK
         id: apk
         env:
-          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.1.0' }}
+          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.2.0' }}
           KS_ALIAS: ${{ secrets.ANGARIUM_KS_ALIAS }}
           KS_PASS: ${{ secrets.ANGARIUM_KS_PASS }}
         run: |
           set -euo pipefail
-          SHELL_VER="${SHELL_VER:-0.1.0}"
+          SHELL_VER="${SHELL_VER:-0.2.0}"
           ENGINE_VER=$(printf '%s' "${{ needs.resolve.outputs.version_asset }}" | tr -d '/')
           [ -n "$ENGINE_VER" ] || ENGINE_VER="unversioned"
           OUT="build/Angarium-${SHELL_VER}-${ENGINE_VER}.apk"
@@ -261,13 +270,13 @@ jobs:
 
       - name: Prepare notes
         env:
-          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.1.0' }}
+          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.2.0' }}
           ENGINE_VER: ${{ needs.resolve.outputs.version }}
           ENGINE_VER_ASSET: ${{ needs.resolve.outputs.version_asset }}
           SIGNED_WITH: ${{ needs.shell.outputs.signed_with }}
         run: |
           set -euo pipefail
-          SHELL_VER="${SHELL_VER:-0.1.0}"
+          SHELL_VER="${SHELL_VER:-0.2.0}"
           python3 scripts/render_release_notes.py \
             --template docs/release-notes-template.md \
             --apk-name "Angarium-${SHELL_VER}-${ENGINE_VER_ASSET}.apk" \
@@ -291,7 +300,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_INPUT: ${{ inputs.tag }}
-          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.1.0' }}
+          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.2.0' }}
         run: |
           set -euo pipefail
           if [ "${{ github.event_name }}" = "push" ]; then

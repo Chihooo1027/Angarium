@@ -30,7 +30,7 @@ set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 SHELL_DIR="$REPO_ROOT/shell"
 OUT=""
-VERSION_NAME="${ANGARIUM_SHELL_VER:-0.1.0}"
+VERSION_NAME="${ANGARIUM_SHELL_VER:-0.2.0}"
 VERSION_CODE="1"
 KEYSTORE=""
 KS_TYPE="pkcs12"
@@ -117,11 +117,42 @@ echo "[2] java 源 $(wc -l < "$WORK/srcs.txt") 个"
 # Android 编译约定：用 `-source 8 -target 8 -bootclasspath android.jar`（JDK 21 只在
 # source<=8 时允许 -bootclasspath；Gradle/AGP 走的是同一条老路）。D8 对 Java 8 字节码
 # 兼容性最好；壳代码只用 android.* 框架 API，不需要更新的语言特性。
-javac -encoding UTF-8 -nowarn -Xlint:-options \
+# 编译必须失败即停：之前把 javac 输出 pipe 给 grep -v … || true，编译错误被吞掉，
+# 结果 dex 只有残留的 ClickListener，MainActivity 缺方法/类 → 装到手机上一开就崩。
+set -o pipefail
+if ! javac -encoding UTF-8 -nowarn -Xlint:-options \
   -source 8 -target 8 \
   -bootclasspath "$PLATFORM_JAR" \
-  -d "$WORK/classes" @"$WORK/srcs.txt" 2>&1 | grep -v "bootstrap class path" || true
-test -n "$(find "$WORK/classes" -name '*.class' -print -quit)" || { echo "FAIL: javac 没产出 class" >&2; exit 3; }
+  -d "$WORK/classes" @"$WORK/srcs.txt" > "$WORK/javac.log" 2>&1; then
+  grep -v "bootstrap class path" "$WORK/javac.log" >&2 || true
+  echo "FAIL: javac 编译失败（见上）" >&2
+  exit 3
+fi
+grep -v "bootstrap class path" "$WORK/javac.log" || true
+set +o pipefail
+
+# 字节码门禁：类数 = 源文件数，且不允许任何匿名/内部类（d8 8.2.2-dev 会 NPE）。
+CLASS_LIST="$WORK/classes.list"
+find "$WORK/classes" -name '*.class' | sort > "$CLASS_LIST"
+CLASS_COUNT=$(wc -l < "$CLASS_LIST")
+SRC_COUNT=$(wc -l < "$WORK/srcs.txt")
+echo "[2a] class 产出 $CLASS_COUNT 个 / java 源 $SRC_COUNT 个"
+if [[ "$CLASS_COUNT" -ne "$SRC_COUNT" ]]; then
+  echo "FAIL: class 数($CLASS_COUNT) != 源文件数($SRC_COUNT)：有类没编译出来" >&2
+  exit 3
+fi
+if grep -E '\$[^/]*\.class$' "$CLASS_LIST" | grep -v '\$R\.class$' >/dev/null; then
+  echo "FAIL: 检测到匿名/内部类（d8 8.2 会内部 NPE），请改为具名顶层类：" >&2
+  grep -E '\$[^/]*\.class$' "$CLASS_LIST" >&2 || true
+  exit 3
+fi
+EXPECTED_CLASSES=( "MainActivity" "ClickListener" "UiHandler" "Worker" )
+for c in "${EXPECTED_CLASSES[@]}"; do
+  if ! grep -q "io/angarium/app/${c}\.class" "$CLASS_LIST"; then
+    echo "FAIL: 缺少预期 class: io/angarium/app/${c}.class" >&2
+    exit 3
+  fi
+done
 
 "$D8" --min-api "$MIN_SDK" --lib "$PLATFORM_JAR" \
   --output "$WORK/dex" $(find "$WORK/classes" -name '*.class' | sort)
@@ -133,6 +164,38 @@ cp "$WORK/base.apk" "$WORK/unaligned.apk"
 ( cd "$WORK/dex" && zip -q -X "$WORK/unaligned.apk" ./*.dex )
 unzip -l "$WORK/unaligned.apk" | grep -E "classes.*dex|AndroidManifest" || true
 echo "[4] dex 入包 OK"
+
+# ---- 4b. dex 内容门禁 ---------------------------------------------------------
+# 只看「有 .dex」不够：v0.1.0 就是 dex 只有 1.1 KB（少了 MainActivity 主体）被发出去的。
+# 这里解出 classes.dex，按大小 + 类描述符清单做硬门禁。
+DEX_FILE="$WORK/dex/classes.dex"
+[[ -f "$DEX_FILE" ]] || { echo "FAIL: 没有产出 classes.dex" >&2; exit 3; }
+DEX_BYTES=$(stat -c '%s' "$DEX_FILE")
+echo "[4b] classes.dex $DEX_BYTES B"
+if [[ "$DEX_BYTES" -lt 4096 ]]; then
+  echo "FAIL: classes.dex 只有 ${DEX_BYTES} B，疑似构建残缺（v0.1.0 闪退即此因）" >&2
+  exit 3
+fi
+if command -v strings >/dev/null 2>&1; then
+  DEX_STRINGS=$(strings "$DEX_FILE" || true)
+else
+  DEX_STRINGS=$(grep -aoE '[[:print:]]{4,}' "$DEX_FILE" || true)
+fi
+for c in MainActivity ClickListener UiHandler Worker; do
+  if ! printf '%s' "$DEX_STRINGS" | grep -q "Lio/angarium/app/${c};"; then
+    echo "FAIL: classes.dex 缺类 Lio/angarium/app/${c};" >&2
+    exit 3
+  fi
+done
+# MainActivity 必须带自己的方法（dispatchAction / startDashboard），不是空壳
+for m in dispatchAction startDashboard runRoot; do
+  if ! printf '%s' "$DEX_STRINGS" | grep -q "$m"; then
+    echo "FAIL: classes.dex 缺 MainActivity 方法标记: $m" >&2
+    exit 3
+  fi
+done
+printf '%s' "$DEX_STRINGS" | grep -E "^Lio/angarium/app/" | sort -u | sed 's/^/  dex class: /' || true
+echo "[4b] dex 内容门禁 OK"
 
 # ---- 5. zipalign ------------------------------------------------------------
 if [[ -x "$ZIPALIGN" ]]; then
