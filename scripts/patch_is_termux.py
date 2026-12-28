@@ -130,6 +130,21 @@ EDITS: list[tuple[str, str, str]] = [
 ]
 
 
+# 上游 0.23.6 把 app/tools/browser_launcher.py 挪到了 app/browser/launcher.py；
+# 规则里的相对路径允许登记别名，按存在者命中（旧 deb 与新 deb 都能打）。
+PATH_ALIASES: dict[str, tuple[str, ...]] = {
+    "app/tools/browser_launcher.py": ("app/browser/launcher.py", "app/tools/browser_launcher.py"),
+}
+
+
+def resolve(rel: str, root: Path) -> Path | None:
+    for cand in PATH_ALIASES.get(rel, (rel,)):
+        p = root / cand
+        if p.is_file():
+            return p
+    return None
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="build/stage")
@@ -144,8 +159,8 @@ def main(argv: list[str]) -> int:
     pending: dict[Path, str] = {}
     applied = already = 0
     for rel, old, new in EDITS:
-        p = root / rel
-        if not p.is_file():
+        p = resolve(rel, root)
+        if p is None:
             print(f"FAIL: 缺少 {rel}", file=sys.stderr)
             return 2
         text = pending.get(p) or p.read_text(encoding="utf-8")
