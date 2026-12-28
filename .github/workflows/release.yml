@@ -246,7 +246,9 @@ jobs:
   publish:
     name: publish release
     needs: [resolve, payload, shell]
-    if: github.event_name == 'push' || inputs.publish == 'true'
+    # 注意：workflow_dispatch 的 boolean 输入在 `if:` 里是布尔值，写 inputs.publish == 'true'
+    # 恒为 false（GitHub 已知坑）。统一用 github.event.inputs.*（字符串）比较。
+    if: github.event_name == 'push' || github.event.inputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
