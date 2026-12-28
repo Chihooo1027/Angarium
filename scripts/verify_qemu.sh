@@ -62,7 +62,10 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 3
 fi
 ARCH_OUT=$(timeout 180 docker run --rm --platform linux/arm64 "$IMAGE" uname -m 2>&1)
-if [ "$(echo "$ARCH_OUT" | tr -d '\r')" != "aarch64" ]; then
+# docker 首次拉镜像会把 "Status: Downloaded newer image for ..." 打到 stderr；
+# 2>&1 合并后必须滤掉这些行，只留真正的 stdout（否则误判为「不可用」）。
+ARCH_LAST=$(echo "$ARCH_OUT" | tr -d '\r' | grep -v -E '^(Status:|Pulling|Unable to find image|Docker image.*not found|Pulled|Digest:)' | grep -v '^$' | tail -1)
+if [ "$ARCH_LAST" != "aarch64" ]; then
   echo "  探测输出: $(echo "$ARCH_OUT" | tail -2 | tr '\n' ' ')"
   echo "  SKIP: 容器无法以 linux/arm64 运行 —— 本脚本未执行任何 aarch64 运行验证。"
   echo "==== RESULT: SKIP (exit 3) ===="
