@@ -95,6 +95,9 @@ jobs:
           SHA: ${{ needs.resolve.outputs.sha256 }}
         run: |
           set -euo pipefail
+          # 仓库 .gitignore 忽略 build/，checkout 后目录不存在 → curl 会报 (23) write error
+          mkdir -p build
+          df -h . | tail -1
           curl -fsSL --retry 3 -o build/hermes-termux.deb "$URL"
           if [ -n "$SHA" ]; then
             echo "$SHA  build/hermes-termux.deb" | sha256sum -c -
