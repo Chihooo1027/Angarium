@@ -9,7 +9,13 @@
 #           Android sysroot，无法 exec 它们；所以真实 sys.prefix、hermes --version、
 #           hermes doctor、开机自启都仍需 rooted Android 真机。
 #
-# 依赖：全部使用 GitHub 官方 action，不需要任何 secret。
+# 依赖：全部使用 GitHub 官方 / docker 官方 action，不需要任何 secret 或仓库变量：
+#   - aarch64 用户态：docker/setup-qemu-action@v3（托管 runner 的 ubuntu-26.04 源里
+#     没有 qemu-user-static 包，不再走 apt 装 qemu，改由 binfmt 注册）。
+#   - 引擎 deb：默认自动解析上游公开 canary 索引
+#     releases/termux/canary/dists/hermes-canary/main/binary-aarch64/Packages；
+#     若仓库变量 vars.ANGARIUM_ENGINE_DEB_URL 已配置则以变量为准（可用
+#     vars.ANGARIUM_ENGINE_DEB_SHA256 校验）。
 # 触发：手动（workflow_dispatch）+ 推送到 main 时对相关路径变更自动跑。
 name: aarch64-verify
 
@@ -38,9 +44,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Checkout engine source (pure-txt mirror)
-        # 仓库只放文本；payload 由 M0 的 canary deb 解包而来。这里通过仓库变量
-        # 指定 deb 的可获取位置；未配置时跳过运行验证（如实标 SKIP，不伪装 PASS）。
+      - name: Checkout engine source (auto-resolve canary deb)
+        # 仓库只放文本；payload 由 M0 的 canary deb 解包而来。
+        # 解析顺序：
+        #   1) 仓库变量 ANGARIUM_ENGINE_DEB_URL（若已配置，优先）
+        #   2) 否则从上游公开索引 releases/termux/canary/dists/hermes-canary/main/
+        #      binary-aarch64/Packages 取最新一条的 Filename + SHA256（无需任何凭据）
+        # 两路都取不到时如实标 SKIP，不伪装 PASS。
         id: engine
         env:
           ENGINE_DEB_URL: ${{ vars.ANGARIUM_ENGINE_DEB_URL }}
@@ -48,37 +58,64 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build
+          UPSTREAM_INDEX="https://hermes-assets.nousresearch.com/releases/termux/canary/dists/hermes-canary/main/binary-aarch64/Packages"
           if [ -z "${ENGINE_DEB_URL:-}" ]; then
-            echo "::notice::未设置 ANGARIUM_ENGINE_DEB_URL，跳过 payload 运行验证（SKIP，不是 PASS）"
+            echo "::notice::未设置 ANGARIUM_ENGINE_DEB_URL，尝试自动解析上游 canary 索引"
+            curl -fsSL --retry 3 -o build/upstream-Packages "$UPSTREAM_INDEX" || true
+            if [ -s build/upstream-Packages ]; then
+              # .deb 里的索引字段顺序为 Filename 先、SHA256 后（同一 stanza），
+              # 用 awk 取同一记录内的这两个字段，避免误配到相邻版本。
+              RESOLVED=$(awk '
+                /^Package:/    { pkg=$2 }
+                /^Filename:/   { fn=substr($0, index($0,$2)) }
+                /^SHA256:/     { sha=$2 }
+                /^$/           { if (pkg=="hermes-agent" && fn!="") { print fn "\t" sha; fn=""; sha=""; pkg="" } }
+                END            { if (pkg=="hermes-agent" && fn!="") print fn "\t" sha }
+              ' build/upstream-Packages | tail -1)
+              if [ -n "$RESOLVED" ]; then
+                FILENAME=$(printf '%s' "$RESOLVED" | cut -f1)
+                ENGINE_DEB_SHA256=$(printf '%s' "$RESOLVED" | cut -f2)
+                ENGINE_DEB_URL="https://hermes-assets.nousresearch.com/releases/termux/canary/$FILENAME"
+                echo "::notice::自动解析上游 deb: $FILENAME (sha256=$ENGINE_DEB_SHA256)"
+                echo "resolved_from=upstream-index" >> "$GITHUB_OUTPUT"
+                echo "resolved_filename=${FILENAME##*/}" >> "$GITHUB_OUTPUT"
+              fi
+            fi
+          fi
+          if [ -z "${ENGINE_DEB_URL:-}" ]; then
+            echo "::notice::既无 ANGARIUM_ENGINE_DEB_URL 也未解析到上游索引，跳过 payload 运行验证（SKIP，不是 PASS）"
             echo "available=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           curl -fsSL --retry 3 -o build/hermes-termux.deb "$ENGINE_DEB_URL"
           if [ -n "${ENGINE_DEB_SHA256:-}" ]; then
             echo "${ENGINE_DEB_SHA256}  build/hermes-termux.deb" | sha256sum -c -
+            echo "sha256_verified=true" >> "$GITHUB_OUTPUT"
           fi
           echo "available=true" >> "$GITHUB_OUTPUT"
 
       - name: Install toolchain
+        # 注意：ubuntu-latest 现为 ubuntu-26.04，其源里没有 qemu-user-static
+        # （2026-12-11 两次 run 均因 `E: Package 'qemu-user-static' has no
+        #  installation candidate` 在此失败）。aarch64 用户态改由
+        # docker/setup-qemu-action@v3 提供，这里只装其余工具。
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends binutils file qemu-user-static binfmt-support python3-yaml
+          sudo apt-get install -y -qq --no-install-recommends binutils file binfmt-support python3-yaml
 
-      - name: Register aarch64 binfmt
+      - name: Register aarch64 binfmt (docker/setup-qemu-action)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Verify aarch64 user-mode is live
         run: |
           set -euo pipefail
-          echo "binfmt handlers (before):"
+          echo "binfmt handlers:"
           ls /proc/sys/fs/binfmt_misc/ || true
-          if [ ! -f /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
-            # 与本地干跑同一手段：容器内自带 qemu-aarch64，注册到内核 binfmt。
-            docker run --privileged --rm tonistiigi/binfmt:latest --install arm64
-          fi
-          echo "binfmt handlers (after):"
-          ls /proc/sys/fs/binfmt_misc/
-          cat /proc/sys/fs/binfmt_misc/qemu-aarch64
-          # 冒烟：必须真的能跑 aarch64
-          test "$(docker run --rm --platform linux/arm64 alpine:latest uname -m)" = "aarch64"
+          cat /proc/sys/fs/binfmt_misc/qemu-aarch64 || true
+          docker run --rm --platform linux/arm64 alpine:latest uname -m | grep -qx aarch64
 
       - name: Static checks (architecture-independent)
         run: |
