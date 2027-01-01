@@ -158,6 +158,21 @@ def write_archive(stage_usr: Path, entries: list[dict], manifest: dict, out: Pat
                 ti.mtime = epoch
                 ti.mode = 0o777
                 tf.addfile(ti)
+                # 2b. 目录条目：toybox tar 0.8.13 在「无目录条目 + 目录名与同级普通文件同名」
+                # 时会解析错路径（报 bad symlink、跳过条目、返回 1）。显式写目录条目可避开
+                # 该路径（本地 toybox 0.8.9 与 0.8.13 同类 bug 已复现/验证）。
+                dirs = set()
+                for e in entries:
+                    d = e["path"].rsplit("/", 1)[0] if "/" in e["path"] else ""
+                    while d:
+                        dirs.add(d)
+                        d = d.rsplit("/", 1)[0] if "/" in d else ""
+                for d in sorted(dirs):
+                    ti = tarfile.TarInfo(d)
+                    ti.type = tarfile.DIRTYPE
+                    ti.mode = 0o755
+                    ti.mtime = epoch
+                    tf.addfile(ti)
                 # 3. 正文条目（按 path 排序，已含 symlink）
                 for e in entries:
                     p = stage_usr / e["path"]

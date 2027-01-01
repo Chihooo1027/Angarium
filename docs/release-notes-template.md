@@ -7,7 +7,20 @@
 | `SHA256SUMS` | 全部产物的 sha256 |
 | `verify-prefix.log` / `verify-payload.log` | 本次发布实际跑出的校验日志（PASS 行可在其中查到） |
 
-### 本版修了什么（v0.2.0）
+### 本版修了什么（v0.3.0）
+
+- **「安装引擎」在真机上失败已修**：真机（Xiaomi 17 Pro / HyperOS）上点「安装引擎」停在解压阶段
+  报错。根因是 Android 自带 **toybox tar 0.8.13 的路径解析 bug**：payload 不带目录条目，
+  解到 `node-gyp/gyp/` 时遇到「目录 `gyp/` 与同级普通文件 `gyp` 同名」，`xabspath` 解析出错，
+  跳过 42 个 `pylib/gyp/*.py` 并让 `tar` 返回 1；安装脚本 `set -e` 因此中止，校验与切换
+  都没执行。修复两层：
+  - 壳侧：解压返回非零时，按 tar 清单预建全部目录再解一遍，并用「清单条目数 == 实际文件数」
+    核对完整性（缺项即 `exit 4` 拒装，不再静默继续）。
+  - 打包侧：`pack_payload.py` 现在**显式写入目录条目**，从源头绕开该 bug（本地用 toybox
+    0.8.9 复现了同样的 bad symlink 现象并验证了目录条目修复）。
+- v0.2.0 的改动见历史 Release（闪退修复 / WebView GUI / web_dist 进 payload）。
+
+### v0.2.0 改了什么（历史）
 
 - **闪退已修**：v0.1.0 的 `classes.dex` 只有 1,116 B —— `scripts/build_apk.sh` 把 `javac`
   失败吞掉了（`| grep -v … || true`）且只检查「有没有 .class」，两个 `obtainMessage`
@@ -25,7 +38,7 @@
   新增必备件 `web_dist/index.html`。
 - **环境变量契约修正**：壳导出 `PREFIX` / `HOME` / `HERMES_HOME` / `TMPDIR` /
   `HERMES_WEB_DIST`（上游不读 `ANGARIUM_HOME`）。
-- **打包裁剪**：`pack_payload.py` 现在排除 `__pycache__` / `*.pyc`。
+- **打包裁剪**：`pack_payload.py` 现在排除 `__pycache__` / `*.pyc`（v0.3.0 起还显式写入目录条目）。
 
 ### 安装（rooted 设备）
 

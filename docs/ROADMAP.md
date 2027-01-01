@@ -108,3 +108,13 @@ v0.1.0 已发布 — https://github.com/Chihooo1027/Angarium/releases/tag/v0.1.0
 ## 时间估算（既有调研，待验证）
 
 M0–M1 约 1 周；M2 1–2 周；M3 2–3 周；M4 3–5 天；M5 3–5 天。合计约 6–9 周。
+
+## M2.2（2026-12-28 真机失败 → v0.3.0）
+
+- 真机（Xiaomi 17 Pro / HyperOS / APatch）「安装引擎」失败：**toybox tar 0.8.13 路径 bug**。
+  payload 无目录条目 + `node-gyp/gyp/` 与普通文件 `gyp` 同名 → `xabspath` 失败 `bad symlink`，
+  跳过 42 个文件、返回 1 → 脚本 `set -e` 中止，暂存留 724 MB 半成品。
+- 修复：壳侧解压失败→按清单预建目录重试 + 条目数核对（缺项 `exit 4`）；打包侧显式写目录条目。
+- 本地复现/验证：toybox 0.8.9 对无目录条目 tar 同样报 `bad symlink` 并返回 1；
+  加目录条目后 rc=0、全部文件到位；用打包器产出的 tar 再经 toybox 解压 rc=0，verify_payload PASS。
+- 待真机复验：装 v0.3.0 壳 → 安装引擎 → 启动界面。

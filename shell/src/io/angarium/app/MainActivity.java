@@ -311,7 +311,25 @@ public class MainActivity extends Activity {
                 + "if [ -f \"" + RUN + "/dashboard.pid\" ]; then kill \"$(cat \"" + RUN + "/dashboard.pid\")\" 2>/dev/null || true; fi\n"
                 + "rm -rf \"$S\"; mkdir -p \"$S\"\n"
                 + "echo '解压 payload（大文件，请耐心）...'\n"
-                + "tar -xzf " + PAYLOAD + " -C \"$S\"\n"
+                // Android 自带 toybox tar 0.8.13 有路径解析 bug：payload 不带目录条目，
+                // 遇到「目录名与同级普通文件同名」（node-gyp/gyp 的 gyp 文件 vs gyp/ 目录）
+                // 时 xabspath 失败，报 "bad symlink" 跳过这些项并返回 1。解法：失败后按
+                // tar 清单预建全部目录再解一遍，并用条目数核对完整性（缺项即拒装）。
+                + "RC=0\n"
+                + "tar -xzf " + PAYLOAD + " -C \"$S\" || RC=$?\n"
+                + "if [ \"$RC\" != 0 ]; then\n"
+                + "  echo \"tar 返回 $RC（toybox 路径 bug），预建目录后重试...\"\n"
+                + "  rm -rf \"$S\"; mkdir -p \"$S\"\n"
+                + "  L=" + PREFIX + ".list\n"
+                + "  tar -tzf " + PAYLOAD + " > \"$L\" || true\n"
+                + "  sed -e 's#/$##' -e 's#/[^/]*$##' \"$L\" | grep -v '^$' | sort -u | while IFS= read -r d; do mkdir -p \"$S/$d\"; done\n"
+                + "  tar -xzf " + PAYLOAD + " -C \"$S\"\n"
+                + "  N_TAR=$(grep -vc '/$' \"$L\")\n"
+                + "  N_FS=$(find \"$S\" \\( -type f -o -type l \\) | wc -l | tr -d ' ')\n"
+                + "  echo \"tar 条目 $N_TAR / 已解 $N_FS\"\n"
+                + "  if [ \"$N_TAR\" != \"$N_FS\" ]; then echo \"解压不完整: $N_FS != $N_TAR\" >&2; exit 4; fi\n"
+                + "  rm -f \"$L\"\n"
+                + "fi\n"
                 + "test -e \"$S/bin/hermes\" || { echo 'payload 缺少 bin/hermes' >&2; exit 3; }\n"
                 + "test -f \"$S/payload-manifest.json\" || { echo 'payload 缺少舱单' >&2; exit 3; }\n"
                 + "test -f \"$S/lib/hermes-agent/app/hermes_cli/web_dist/index.html\" || { echo 'payload 缺少 web_dist' >&2; exit 3; }\n"

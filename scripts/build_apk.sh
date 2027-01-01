@@ -30,7 +30,7 @@ set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 SHELL_DIR="$REPO_ROOT/shell"
 OUT=""
-VERSION_NAME="${ANGARIUM_SHELL_VER:-0.2.0}"
+VERSION_NAME="${ANGARIUM_SHELL_VER:-0.3.0}"
 VERSION_CODE="1"
 KEYSTORE=""
 KS_TYPE="pkcs12"
