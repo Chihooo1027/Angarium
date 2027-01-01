@@ -33,6 +33,17 @@ on:
         description: "Release tag（publish=true 时用；留空 = v<shell_version>）"
         type: string
         default: ""
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: true
+      shell_version:
+        type: string
+        default: "0.4.0"
+      tag:
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -223,7 +234,7 @@ jobs:
       - name: Build APK
         id: apk
         env:
-          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.4.0' }}
+          SHELL_VER: ${{ inputs.shell_version || '0.4.0' }}
           KS_ALIAS: ${{ secrets.ANGARIUM_KS_ALIAS }}
           KS_PASS: ${{ secrets.ANGARIUM_KS_PASS }}
         run: |
@@ -256,8 +267,8 @@ jobs:
     name: publish release
     needs: [resolve, payload, shell]
     # 注意：workflow_dispatch 的 boolean 输入在 `if:` 里是布尔值，写 inputs.publish == 'true'
-    # 恒为 false（GitHub 已知坑）。统一用 github.event.inputs.*（字符串）比较。
-    if: github.event_name == 'push' || github.event.inputs.publish == 'true'
+    # 恒为 false（GitHub 已知坑）。统一用 github.event.inputs.*（字符串）与 workflow_call 的 inputs.publish 比较。
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || github.event.inputs.publish == 'true' || inputs.publish == true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -270,7 +281,7 @@ jobs:
 
       - name: Prepare notes
         env:
-          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.4.0' }}
+          SHELL_VER: ${{ inputs.shell_version || '0.4.0' }}
           ENGINE_VER: ${{ needs.resolve.outputs.version }}
           ENGINE_VER_ASSET: ${{ needs.resolve.outputs.version_asset }}
           SIGNED_WITH: ${{ needs.shell.outputs.signed_with }}
@@ -300,10 +311,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_INPUT: ${{ inputs.tag }}
-          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.4.0' }}
+          SHELL_VER: ${{ inputs.shell_version || '0.4.0' }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "push" ]; then
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "tag" ]; then
             TAG="${GITHUB_REF_NAME}"
           else
             TAG="${TAG_INPUT:-v${SHELL_VER}}"

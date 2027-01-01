@@ -1,0 +1,62 @@
+# auto-release.yml — 当 shell/AndroidManifest.xml 的 versionName 升级且对应 Release 尚不存在时，
+# 自动调用 release.yml 完成全量构建并发布 GitHub Release。
+name: auto-release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "shell/AndroidManifest.xml"
+      - ".github/workflows/auto-release.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: check release tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_release: ${{ steps.c.outputs.should_release }}
+      version: ${{ steps.c.outputs.version }}
+      tag: ${{ steps.c.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check if Release exists for current versionName
+        id: c
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VER=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' shell/AndroidManifest.xml | head -1)
+          [ -n "$VER" ] || { echo "Missing android:versionName in shell/AndroidManifest.xml" >&2; exit 1; }
+          TAG="v${VER}"
+          echo "version=$VER tag=$TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists -> skip"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release $TAG not found -> trigger release"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: build and publish release
+    needs: check
+    if: needs.check.outputs.should_release == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      publish: true
+      shell_version: ${{ needs.check.outputs.version }}
+      tag: ${{ needs.check.outputs.tag }}
+    secrets: inherit
