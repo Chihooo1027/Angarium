@@ -30,7 +30,7 @@ set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 SHELL_DIR="$REPO_ROOT/shell"
 OUT=""
-VERSION_NAME="${ANGARIUM_SHELL_VER:-0.3.0}"
+VERSION_NAME="${ANGARIUM_SHELL_VER:-0.4.0}"
 VERSION_CODE="1"
 KEYSTORE=""
 KS_TYPE="pkcs12"
@@ -131,22 +131,25 @@ fi
 grep -v "bootstrap class path" "$WORK/javac.log" || true
 set +o pipefail
 
-# 字节码门禁：类数 = 源文件数，且不允许任何匿名/内部类（d8 8.2.2-dev 会 NPE）。
+# 字节码门禁：业务类数 = 业务源文件数，且不允许任何匿名/内部类（d8 8.2.2-dev 会 NPE）；
+# aapt2 生成的 R.java / R$*.class 由工具链产出，单独排除。
 CLASS_LIST="$WORK/classes.list"
+APP_CLASS_LIST="$WORK/app_classes.list"
 find "$WORK/classes" -name '*.class' | sort > "$CLASS_LIST"
-CLASS_COUNT=$(wc -l < "$CLASS_LIST")
-SRC_COUNT=$(wc -l < "$WORK/srcs.txt")
-echo "[2a] class 产出 $CLASS_COUNT 个 / java 源 $SRC_COUNT 个"
+grep -v -E '/R(\$.*)?\.class$' "$CLASS_LIST" > "$APP_CLASS_LIST" || true
+CLASS_COUNT=$(wc -l < "$APP_CLASS_LIST")
+SRC_COUNT=$(grep -vc '/R\.java$' "$WORK/srcs.txt" || true)
+echo "[2a] 业务 class 产出 $CLASS_COUNT 个 / java 源 $SRC_COUNT 个（含 R 共 $(wc -l < "$CLASS_LIST") 个）"
 if [[ "$CLASS_COUNT" -ne "$SRC_COUNT" ]]; then
-  echo "FAIL: class 数($CLASS_COUNT) != 源文件数($SRC_COUNT)：有类没编译出来" >&2
+  echo "FAIL: 业务 class 数($CLASS_COUNT) != 源文件数($SRC_COUNT)：有类没编译出来" >&2
   exit 3
 fi
-if grep -E '\$[^/]*\.class$' "$CLASS_LIST" | grep -v '\$R\.class$' >/dev/null; then
+if grep -E '\$[^/]*\.class$' "$APP_CLASS_LIST" >/dev/null; then
   echo "FAIL: 检测到匿名/内部类（d8 8.2 会内部 NPE），请改为具名顶层类：" >&2
-  grep -E '\$[^/]*\.class$' "$CLASS_LIST" >&2 || true
+  grep -E '\$[^/]*\.class$' "$APP_CLASS_LIST" >&2 || true
   exit 3
 fi
-EXPECTED_CLASSES=( "MainActivity" "ClickListener" "UiHandler" "Worker" )
+EXPECTED_CLASSES=( "MainActivity" "ClickListener" "UiHandler" "Worker" "UiTheme" "StatusPoller" "AngariumWebViewClient" "AngariumWebChromeClient" )
 for c in "${EXPECTED_CLASSES[@]}"; do
   if ! grep -q "io/angarium/app/${c}\.class" "$CLASS_LIST"; then
     echo "FAIL: 缺少预期 class: io/angarium/app/${c}.class" >&2
@@ -181,7 +184,7 @@ if command -v strings >/dev/null 2>&1; then
 else
   DEX_STRINGS=$(grep -aoE '[[:print:]]{4,}' "$DEX_FILE" || true)
 fi
-for c in MainActivity ClickListener UiHandler Worker; do
+for c in MainActivity ClickListener UiHandler Worker UiTheme StatusPoller AngariumWebViewClient AngariumWebChromeClient; do
   if ! printf '%s' "$DEX_STRINGS" | grep -q "Lio/angarium/app/${c};"; then
     echo "FAIL: classes.dex 缺类 Lio/angarium/app/${c};" >&2
     exit 3

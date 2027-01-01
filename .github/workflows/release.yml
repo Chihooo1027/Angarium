@@ -28,7 +28,7 @@ on:
       shell_version:
         description: "壳版本号（workflow_dispatch 用）"
         type: string
-        default: "0.3.0"
+        default: "0.4.0"
       tag:
         description: "Release tag（publish=true 时用；留空 = v<shell_version>）"
         type: string
@@ -223,12 +223,12 @@ jobs:
       - name: Build APK
         id: apk
         env:
-          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.3.0' }}
+          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.4.0' }}
           KS_ALIAS: ${{ secrets.ANGARIUM_KS_ALIAS }}
           KS_PASS: ${{ secrets.ANGARIUM_KS_PASS }}
         run: |
           set -euo pipefail
-          SHELL_VER="${SHELL_VER:-0.3.0}"
+          SHELL_VER="${SHELL_VER:-0.4.0}"
           ENGINE_VER=$(printf '%s' "${{ needs.resolve.outputs.version_asset }}" | tr -d '/')
           [ -n "$ENGINE_VER" ] || ENGINE_VER="unversioned"
           OUT="build/Angarium-${SHELL_VER}-${ENGINE_VER}.apk"
@@ -270,13 +270,13 @@ jobs:
 
       - name: Prepare notes
         env:
-          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.3.0' }}
+          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.4.0' }}
           ENGINE_VER: ${{ needs.resolve.outputs.version }}
           ENGINE_VER_ASSET: ${{ needs.resolve.outputs.version_asset }}
           SIGNED_WITH: ${{ needs.shell.outputs.signed_with }}
         run: |
           set -euo pipefail
-          SHELL_VER="${SHELL_VER:-0.3.0}"
+          SHELL_VER="${SHELL_VER:-0.4.0}"
           python3 scripts/render_release_notes.py \
             --template docs/release-notes-template.md \
             --apk-name "Angarium-${SHELL_VER}-${ENGINE_VER_ASSET}.apk" \
@@ -300,7 +300,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_INPUT: ${{ inputs.tag }}
-          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.3.0' }}
+          SHELL_VER: ${{ github.event_name == 'workflow_dispatch' && inputs.shell_version || '0.4.0' }}
         run: |
           set -euo pipefail
           if [ "${{ github.event_name }}" = "push" ]; then

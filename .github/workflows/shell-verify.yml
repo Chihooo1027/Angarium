@@ -1,0 +1,96 @@
+# shell-verify.yml — 在 GitHub 托管 runner 上验证 Angarium 壳 APK 编译、资源链接与签名。
+#
+# 仅在 shell/** 或 scripts/build_apk.sh 变更时运行（约 30s），不重复构建 260MB payload。
+name: shell-verify
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "shell/**"
+      - "scripts/build_apk.sh"
+      - ".github/workflows/shell-verify.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shell-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ANDROID_BUILD_TOOLS_ZIP: "build-tools_r34-linux.zip"
+  ANDROID_PLATFORM_ZIP: "platform-34-ext7_r03.zip"
+
+jobs:
+  build-shell:
+    name: build & verify shell apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install JDK + unzip
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends openjdk-17-jdk-headless unzip zip binutils
+
+      - name: Download Android build-tools + platform jar
+        run: |
+          set -euo pipefail
+          mkdir -p build/sdk
+          curl -fsSL --retry 3 -o build/sdk/bt.zip \
+            "https://dl.google.com/android/repository/${ANDROID_BUILD_TOOLS_ZIP}"
+          curl -fsSL --retry 3 -o build/sdk/plat.zip \
+            "https://dl.google.com/android/repository/${ANDROID_PLATFORM_ZIP}"
+          mkdir -p build/sdk/bt build/sdk/platform
+          unzip -q -o build/sdk/bt.zip -d build/sdk/bt
+          unzip -q -o build/sdk/plat.zip -d build/sdk/platform
+          BT_DIR=$(dirname "$(find build/sdk/bt -maxdepth 3 -name aapt2 | head -1)")
+          JAR=$(find build/sdk/platform -maxdepth 3 -name android.jar | head -1)
+          echo "BT_DIR=$BT_DIR" >> "$GITHUB_ENV"
+          echo "PLATFORM_JAR=$JAR" >> "$GITHUB_ENV"
+
+      - name: Decode signing keystore (secret)
+        id: ks
+        env:
+          KS_B64: ${{ secrets.ANGARIUM_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANGARIUM_KS_PASS }}
+          KS_ALIAS: ${{ secrets.ANGARIUM_KS_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KS_ALIAS" ]; then
+            echo "$KS_B64" | base64 -d > build/release.p12
+            echo "signed_with=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed_with=debug-ephemeral" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build & verify shell APK
+        env:
+          KS_ALIAS: ${{ secrets.ANGARIUM_KS_ALIAS }}
+          KS_PASS: ${{ secrets.ANGARIUM_KS_PASS }}
+        run: |
+          set -euo pipefail
+          OUT="build/Angarium-0.4.0-shell-verify.apk"
+          ARGS=(--out "$OUT" --version-name "0.4.0" --version-code "${GITHUB_RUN_NUMBER:-4}"
+                --build-tools "$BT_DIR" --platform-jar "$PLATFORM_JAR")
+          if [ "${{ steps.ks.outputs.signed_with }}" = "release" ]; then
+            ARGS+=(--keystore build/release.p12 --ks-type pkcs12
+                   --ks-pass "pass:${KS_PASS}" --ks-alias "$KS_ALIAS")
+          fi
+          bash scripts/build_apk.sh "${ARGS[@]}"
+          sha256sum "$OUT" > "${OUT}.sha256"
+
+      - name: Upload shell APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shell-verify-apk
+          path: |
+            build/Angarium-*.apk
+            build/Angarium-*.apk.sha256
+          if-no-files-found: error
+          retention-days: 7
